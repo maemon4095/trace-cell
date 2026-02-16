@@ -3,11 +3,12 @@ use std::{
     mem::forget,
     panic::Location,
     sync::{
-        Mutex,
+        Arc, Mutex,
         atomic::{AtomicUsize, Ordering},
     },
 };
 
+#[derive(Debug, Clone)]
 pub struct TraceRecords {
     id: usize,
     records: Vec<TraceRecord>,
@@ -52,6 +53,17 @@ impl TracingScope {
         TracingScope {}
     }
 
+    pub fn snapshot(&self) -> TraceRecords {
+        let current = SCOPE.lock().unwrap();
+        current.clone().unwrap()
+    }
+
+    pub fn snapshot_of(&self, id: TraceCellId) -> Option<TraceRecord> {
+        let current = SCOPE.lock().unwrap();
+        let records = current.as_ref().unwrap();
+        records.get(id).cloned()
+    }
+
     pub fn exit(self) -> TraceRecords {
         forget(self);
         let mut current = SCOPE.lock().unwrap();
@@ -66,11 +78,11 @@ impl Drop for TracingScope {
     }
 }
 
-#[derive(Debug)]
+#[derive(Debug, Clone)]
 pub struct TraceRecord {
-    created_location: Location<'static>,
-    created_backtrace: Backtrace,
-    dropped_backtraces: Vec<Backtrace>,
+    created_location: &'static Location<'static>,
+    created_backtrace: Arc<Backtrace>,
+    dropped_backtraces: Vec<Arc<Backtrace>>,
 }
 
 impl TraceRecord {
@@ -83,7 +95,7 @@ impl TraceRecord {
     }
 
     pub fn dropped_locations(&self) -> impl Iterator<Item = &Backtrace> {
-        self.dropped_backtraces.iter()
+        self.dropped_backtraces.iter().map(|v| &**v)
     }
 
     pub fn drop_count(&self) -> usize {
@@ -111,11 +123,11 @@ impl<T> TraceCell<T> {
             .as_mut()
             .expect("`TraceCell::new` was called outside tracing scope.");
 
-        let location = Location::caller().clone();
+        let location = Location::caller();
         let backtrace = Backtrace::capture();
         let record = TraceRecord {
             created_location: location,
-            created_backtrace: backtrace,
+            created_backtrace: Arc::new(backtrace),
             dropped_backtraces: Vec::new(),
         };
 
@@ -145,7 +157,7 @@ impl<T> Drop for TraceCell<T> {
         let backtrace = Backtrace::capture();
         scope.records[self.id.index]
             .dropped_backtraces
-            .push(backtrace);
+            .push(Arc::new(backtrace));
     }
 }
 
